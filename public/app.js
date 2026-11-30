@@ -754,7 +754,7 @@ async function openSync(rootPath){
  const r=mineData.find(x=>x.path===rootPath)||{path:rootPath,name:rootPath.split('/').pop(),git:null};
  syncTarget=r;
  $('#syncRepo').value=r.name||'';$('#syncUrl').value=r.git?.origin||'';
- $('#syncHint').textContent=r.git?.repo?'当前远程：'+r.git.repo+'。同步会提交所有改动并推送。':'将初始化 Git 仓库，并用 gh 创建 GitHub 仓库后推送。需要已安装并登录 gh 命令行。';
+ $('#syncHint').textContent=r.git?.repo?'当前远程：'+r.git.repo+'。同步会先取回云端的新提交，再提交本地改动并推送。':'将初始化 Git 仓库，并用 gh 创建 GitHub 仓库后推送。需要已安装并登录 gh 命令行。';
  $('#syncMode').value=r.git?.repo?'existing':'create';
  updateSyncFields();$('#syncDialog').showModal();
 }

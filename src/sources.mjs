@@ -234,6 +234,20 @@ export function createSources({home,env,fail}){
    origin=(await run('git',['remote','get-url','origin'],root,env)).stdout;
   }else{
    if(origin!==url){if(origin)await git(['remote','set-url','origin',url]);else await git(['remote','add','origin',url]);}
+   // 云端可能刚被别的机器推过：先取回远端分支并 rebase，否则 push 一定被「fetch first」拒绝。
+   const remoteRef='refs/remotes/origin/'+branch;
+   await run('git',['fetch','--quiet','origin',branch],root,env);
+   const behind=(await run('git',['rev-parse','--verify','--quiet',remoteRef],root,env)).code===0&&Number((await run('git',['rev-list','--count','HEAD..'+remoteRef],root,env)).stdout||0)>0;
+   if(behind){
+    const r=await run('git',['-c','commit.gpgsign=false','rebase',remoteRef],root,env);
+    if(r.code!==0){
+     const conflicts=(await run('git',['diff','--name-only','--diff-filter=U'],root,env)).stdout.split('\n').filter(Boolean);
+     // 冲突时退回干净状态（不留 rebase 中间态），让用户手动处理，别把目录卡住。
+     await run('git',['rebase','--abort'],root,env);
+     fail('云端有与本地冲突的改动'+(conflicts.length?'（'+conflicts.join('、')+'）':'')+'，请先在终端里合并后再同步');
+    }
+    steps.push('合并远端 '+branch+' 上的新提交');
+   }
    const r=await run('git',['push','-u','origin',branch],root,env);
    if(r.code!==0)fail(r.output||'推送失败');
    steps.push('推送到 '+(repoOf(url)||url));

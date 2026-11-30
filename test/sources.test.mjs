@@ -116,6 +116,27 @@ fs.appendFileSync(${JSON.stringify(path.join(home,'open-called'))},process.argv.
   assert.deepEqual(first.linked,['epsilon']);assert.deepEqual(first.conflicts,['gamma']);assert.equal(first.pushed,true);
   assert.equal(await fs.realpath(path.join(home,'.agents/skills/epsilon')),await fs.realpath(path.join(store,'epsilon')));
 
+  // 云端（另一台机器）推了新提交时，再同步要先合并远端再推送，不能报「fetch first」。
+  const gitIn=(cwd,...args)=>new Promise(resolve=>{const c=spawn('git',['-C',cwd,...args],{stdio:['ignore','pipe','pipe']});let o='';c.stdout.on('data',d=>o+=d);c.on('close',code=>resolve({code,out:o.trim()}));});
+  const other=path.join(home,'other-clone');
+  await gitIn(home,'clone','--quiet',bare,other);
+  await gitIn(other,'config','user.email','other@example.com');await gitIn(other,'config','user.name','other');
+  await fs.mkdir(path.join(other,'cloud-skill'),{recursive:true});await fs.writeFile(path.join(other,'cloud-skill/SKILL.md'),'---\nname: cloud-skill\ndescription: from cloud\n---\n');
+  await gitIn(other,'add','-A');await gitIn(other,'commit','-m','云端更新');assert.equal((await gitIn(other,'push','origin','main')).code,0);
+  await fs.mkdir(path.join(store,'local-skill'),{recursive:true});await fs.writeFile(path.join(store,'local-skill/SKILL.md'),'---\nname: local-skill\ndescription: local\n---\n');
+  const merged=await req('sources/sync',{path:store,mode:'existing',url:'file://'+bare});
+  assert.equal(merged.status,200,merged.data.error);assert.match(merged.data.steps.join(' '),/合并远端/);assert.match(merged.data.steps.join(' '),/推送/);
+  const remoteTree=(await gitIn(bare,'ls-tree','--name-only','main')).out;
+  assert.match(remoteTree,/cloud-skill/);assert.match(remoteTree,/local-skill/);
+  // 两边改同一份文件时冲突要明确报错，并退回干净状态（不留下 rebase 中间态）。
+  await fs.writeFile(path.join(store,'cloud-skill/SKILL.md'),'---\nname: cloud-skill\ndescription: local edit\n---\n');
+  assert.equal((await gitIn(other,'pull','--quiet','--rebase')).code,0);
+  await fs.writeFile(path.join(other,'cloud-skill/SKILL.md'),'---\nname: cloud-skill\ndescription: cloud edit\n---\n');
+  await gitIn(other,'add','-A');await gitIn(other,'commit','-m','云端再改');assert.equal((await gitIn(other,'push','origin','main')).code,0);
+  const conflicted=await req('sources/sync',{path:store,mode:'existing',url:'file://'+bare});
+  assert.equal(conflicted.status,400);assert.match(conflicted.data.error,/冲突/);
+  assert.equal(await fs.access(path.join(store,'.git/rebase-merge')).then(()=>true,()=>false),false);
+
   const overview=(await req('sources')).data;assert.equal(overview.length,1);assert.equal(overview[0].exists,true);assert.equal(overview[0].git.initialized,true);assert.equal(overview[0].skills.find(s=>s.name==='beta').status,'linked');assert.equal(overview[0].skills.find(s=>s.name==='gamma').status,'conflict');
 
   const created=await req('sources/create',{path:store,name:'delta'});assert.equal(created.status,200);

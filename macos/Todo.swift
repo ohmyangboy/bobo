@@ -1191,14 +1191,30 @@ private struct IslandTodoColumn: View {
                                     IslandTodoCreateCard(initial: editing.draft, lists: lists, error: error, inline: true, inputMonitor: inputMonitor, onDraftChange: onEditChange, onCancel: onCancelEdit, onSave: onSaveEdit)
                                         .id(editing.draft.id).fixedSize(horizontal: false, vertical: true)
                                 } else {
-                                Button { onEdit(item) } label: {
                                     VStack(alignment: .leading, spacing: 5) {
-                                        Text(item.title).font(.system(size: 12)).foregroundStyle(Color(white: item.completed ? 0.65 : 0.92)).strikethrough(item.completed).lineLimit(3).multilineTextAlignment(.leading)
-                                        if !item.dateText.isEmpty && !["今天", "未设日期"].contains(item.dateText) {
-                                            Text(item.dateText).font(.system(size: 10)).foregroundStyle(item.overdue ? Color.orange : Color(white: 0.65))
+                                        Button { onEdit(item) } label: {
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text(item.title).font(.system(size: 12)).foregroundStyle(Color(white: item.completed ? 0.65 : 0.92)).strikethrough(item.completed).lineLimit(3).multilineTextAlignment(.leading)
+                                                if !item.dateText.isEmpty && !["今天", "未设日期"].contains(item.dateText) {
+                                                    Text(item.dateText).font(.system(size: 10)).foregroundStyle(item.overdue ? Color.orange : Color(white: 0.65))
+                                                }
+                                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                        }.help("\(item.title) · \(item.list)；点击原位编辑").accessibilityLabel("\(item.title)，\(item.dateText)，\(item.editable ? "原位编辑" : "查看")")
+
+                                        let notes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !notes.isEmpty {
+                                            Text(notes).font(.system(size: 11)).foregroundStyle(Color(white: 0.72))
+                                                .lineLimit(3).fixedSize(horizontal: false, vertical: true).help(notes)
                                         }
-                                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                }.help("\(item.title) · \(item.list)；点击原位编辑").accessibilityLabel("\(item.title)，\(item.dateText)，\(item.editable ? "原位编辑" : "查看")")
+                                        if let url = URL(string: item.url), url.scheme != nil {
+                                            Link(destination: url) {
+                                                Label(item.url, systemImage: "link")
+                                                    .font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
+                                            }
+                                            .foregroundStyle(Color.cyan).help(item.url)
+                                            .accessibilityLabel("打开链接：\(item.url)")
+                                        }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
                                 .background(.white.opacity(hoveredItem == item.id ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8))
