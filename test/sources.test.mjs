@@ -119,7 +119,9 @@ fs.appendFileSync(${JSON.stringify(path.join(home,'open-called'))},process.argv.
   // 云端（另一台机器）推了新提交时，再同步要先合并远端再推送，不能报「fetch first」。
   const gitIn=(cwd,...args)=>new Promise(resolve=>{const c=spawn('git',['-C',cwd,...args],{stdio:['ignore','pipe','pipe']});let o='';c.stdout.on('data',d=>o+=d);c.on('close',code=>resolve({code,out:o.trim()}));});
   const other=path.join(home,'other-clone');
-  await gitIn(home,'clone','--quiet',bare,other);
+  // CI 上的 git 默认 init 分支可能是 master：显式让裸仓库与 clone 都落在 main，才能和同步用的分支对上。
+  await gitIn(bare,'symbolic-ref','HEAD','refs/heads/main');
+  await gitIn(home,'clone','--quiet','-b','main',bare,other);
   await gitIn(other,'config','user.email','other@example.com');await gitIn(other,'config','user.name','other');
   await fs.mkdir(path.join(other,'cloud-skill'),{recursive:true});await fs.writeFile(path.join(other,'cloud-skill/SKILL.md'),'---\nname: cloud-skill\ndescription: from cloud\n---\n');
   await gitIn(other,'add','-A');await gitIn(other,'commit','-m','云端更新');assert.equal((await gitIn(other,'push','origin','main')).code,0);
