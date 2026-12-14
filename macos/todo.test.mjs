@@ -89,6 +89,11 @@ import SwiftUI
         let editingDraft = TodoDraft.editing(editingItem, bucket: .today)
         precondition(editingDraft.title == editingItem.title && editingDraft.listID == "inbox" && editingDraft.date == "2026-10-29" && editingDraft.details.time == "09:00")
         precondition(editingDraft.details.notes == "保留备注" && editingDraft.details.priority == 5 && editingDraft.details.url == editingItem.url && editingDraft.details.alarm != nil, "原位编辑须保留已有日期、时间、列表与提醒字段")
+        var moved = editingDraft
+        moved.reschedule(days: 1, now: now, calendar: calendar)
+        precondition(moved.date == "2026-10-30" && moved.details == editingDraft.details)
+        moved.reschedule(days: nil, now: now, calendar: calendar)
+        precondition(moved.date.isEmpty && moved.details.time.isEmpty && moved.details.alarm == editingDraft.details.alarm)
         var blank = editingDraft; blank.title = " \n"; blank.details.notes = ""; blank.details.url = ""
         precondition(blank.isEmpty, "空白清理忽略日期、提醒与优先级")
         blank.details.notes = "备注仍在"; precondition(!blank.isEmpty, "备注不能因清空标题被自动删除")
@@ -241,6 +246,33 @@ import SwiftUI
             host.layoutSubtreeIfNeeded()
             precondition(abs(host.fittingSize.height - snapshot.height) < 1 && host.fittingSize.width <= width + 1)
         }
+        // 用通知岛的常规宽度实测滚动内容，防止隐藏的删除按钮或底部留白再次撑高列表。
+        var compact = snapshot
+        var detailed = reminder("带长备注和链接的待办", "2026-10-27")
+        detailed.notes = String(repeating: "多行备注\n", count: 8)
+        detailed.url = "https://example.com/details"
+        compact.columns = TodoGrouping.columns([detailed, reminder("复盘", "2026-10-28"), timed,
+            reminder("阅读"), reminder("整理"), reminder("归档"), reminder("散步")], now: now, calendar: calendar)
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView { return [scroll] }
+            return view.subviews.flatMap { scrollViews(in: $0) }
+        }
+        let rect = NSRect(x: 0, y: 0, width: 620, height: compact.height)
+        let panel = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        let boardView = NSHostingView(rootView: IslandTodoView(snapshot: compact, onManage: {}, onOpen: { _ in }).frame(width: rect.width))
+        panel.contentView = boardView
+        panel.orderBack(nil)
+        try await settle {
+            boardView.layoutSubtreeIfNeeded()
+            let columns = scrollViews(in: boardView)
+            return columns.count == 2 && columns.allSatisfy { ($0.documentView?.frame.height ?? 0) > 0 }
+        }
+        for scroll in scrollViews(in: boardView) {
+            precondition(scroll.documentView!.frame.height <= scroll.contentSize.height + 0.5, "首屏应完整放下三条带日期事项或四条短事项")
+            precondition(scroll.convert(scroll.bounds, to: boardView).maxY - 16 <= rect.height - 40, "滚到底后末项不能被底部输入胶囊覆盖")
+        }
+        panel.close()
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
         precondition((json["columns"] as! [[String: Any]]).map { $0["bucket"] as! String } == ["today", "week", "later"])
         print("Todo checks passed")

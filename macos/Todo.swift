@@ -240,6 +240,18 @@ struct TodoDraft: Identifiable, Equatable {
     var listID = ""
     var details = TodoDetails()
     var isEmpty: Bool { [title, details.notes, details.url].allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+    mutating func reschedule(days: Int?, now: Date = Date(), calendar: Calendar = .current) {
+        guard let days else { date = ""; details.time = ""; return }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        if let target = calendar.date(byAdding: .day, value: days, to: now) {
+            date = formatter.string(from: target)
+        }
+    }
+
     static func editing(_ item: TodoItem, bucket: TodoBucket) -> TodoDraft {
         let details = TodoDetails(notes: item.notes, priority: item.priority, alarm: ISO8601DateFormatter().date(from: item.alarm), time: item.time, url: item.url)
         return TodoDraft(title: item.title, bucket: bucket, date: item.date, listID: item.listID, details: details)
@@ -730,15 +742,14 @@ private struct IslandTodoSwipeRow<Content: View>: View {
     var body: some View {
         ZStack(alignment: .trailing) {
             Button(action: onDelete) {
-                VStack(spacing: 3) {
-                    Image(systemName: "trash").font(.system(size: 13)).foregroundStyle(Color.white)
-                        .frame(width: 56, height: 28).background(Color(red: 1, green: 0.23, blue: 0.25), in: Capsule())
-                    Text("删除").font(.system(size: 10)).foregroundStyle(Color(white: 0.65))
-                }.frame(width: TodoSwipeMotion.width)
+                Label("删除", systemImage: "trash").font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white).frame(width: 58, height: 26)
+                    .background(Color(red: 0.86, green: 0.2, blue: 0.22), in: Capsule())
+                    .frame(width: TodoSwipeMotion.width)
             }.buttonStyle(.plain).accessibilityLabel("删除：\(title)")
                 .opacity(min(1, -position / TodoSwipeMotion.width)).allowsHitTesting(revealed && offset == nil)
                 .accessibilityHidden(!revealed)
-            content.frame(minHeight: 50).background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 8))
+            content.background(IslandTodoLayout.surface)
                 .allowsHitTesting(!revealed)
                 .overlay { if revealed { Color.clear.contentShape(Rectangle()).onTapGesture { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { revealed = false } } } }
                 .offset(x: position)
@@ -750,6 +761,19 @@ private struct IslandTodoSwipeRow<Content: View>: View {
             .accessibilityAction(named: Text(revealed ? "收起删除" : "显示删除")) { if enabled { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { revealed.toggle() } } }
             .onChange(of: enabled) { value in if !value { revealed = false; offset = nil } }
     }
+}
+
+private enum IslandTodoLayout {
+    static let surface = Color(white: 0.125)
+    static let rowInset: CGFloat = 8
+    static let controlWidth: CGFloat = 22
+    static let gap: CGFloat = 6
+    // 200pt 底板内，列头和底栏之间可完整显示三条带日期的短事项。
+    static let headerHeight: CGFloat = 32
+    static let footerHeight: CGFloat = 48
+    // 额外露出下一条的标题，滚到底时用同样的尾距把末项送回胶囊上方。
+    static let peek: CGFloat = 16
+    static let fadeHeight: CGFloat = 22
 }
 
 // 到点提示在原输入胶囊内切换，不额外插入状态行或改变看板高度。
@@ -851,17 +875,17 @@ struct IslandTodoView: View {
                 HStack(spacing: 0) {
                     ForEach(snapshot.columns) { column in
                         IslandTodoColumn(column: column, editing: editing, error: snapshot.error, lists: snapshot.lists, inputMonitor: inputMonitor, swipedItem: $swipedItem,
-                            onEdit: { beginEdit($0, bucket: column.bucket) }, onEditChange: { if editing?.draft.id == $0.id { editing?.draft = $0 } },
+                            onEdit: { beginEdit($0, bucket: column.bucket) }, onUpdate: onUpdate, onEditChange: { if editing?.draft.id == $0.id { editing?.draft = $0 } },
                             onSaveEdit: saveEdit, onCancelEdit: { finishEdit(save: false) }, onComplete: { id, completed in
                                 let removing = editing?.itemID == id && editing?.draft.isEmpty == true
                                 if (editing?.itemID != id || finishEdit(save: true)) && !removing { onComplete(id, completed) }
                             }, onDelete: { id in if finishEdit(save: true) && onDelete(id) { swipedItem = nil } }, onAdd: { begin(column.bucket) })
                             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                             .overlay(alignment: .leading) {
-                                if column.bucket != .today { Rectangle().fill(.white.opacity(0.07)).frame(width: 0.5).padding(.vertical, 8) }
+                                if column.bucket != .today { Rectangle().fill(.white.opacity(0.1)).frame(width: 0.5).padding(.top, 6) }
                             }
                     }
-                }.padding(.horizontal, 8).padding(.bottom, 16)
+                }.padding(.horizontal, 6).padding(.bottom, IslandTodoLayout.footerHeight)
             }
         }
         .overlay(alignment: .bottom) {
@@ -895,7 +919,7 @@ struct IslandTodoView: View {
                     if !composerOpen && !showsFocusPrompt { Color.clear.frame(width: 34, height: 34).allowsHitTesting(false) }
                 }
                 .frame(maxWidth: composerOpen ? 360 : (showsFocusPrompt ? nil : 212))
-                .padding(.horizontal, 32).padding(.vertical, 18)
+                .padding(.horizontal, 32).padding(.bottom, 7)
                 .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.18), value: composerOpen)
                 .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.22), value: showsFocusPrompt)
             }
@@ -921,8 +945,8 @@ struct IslandTodoView: View {
         }
         .onDisappear { inputMonitor?.dismiss = nil; onCompose(false) }
         .buttonStyle(.plain).foregroundStyle(Color.white).environment(\.colorScheme, .dark)
-        .padding(.top, 8)
-        .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.top, 4)
+        .background(IslandTodoLayout.surface, in: RoundedRectangle(cornerRadius: 18))
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(height: snapshot.height)
         .accessibilityElement(children: .contain).accessibilityLabel("tobo 看板，今日、近七、事务")
@@ -953,7 +977,7 @@ struct IslandTodoView: View {
                     .frame(maxWidth: .infinity).contentShape(Rectangle())
             }.accessibilityLabel("tobo!").help("添加提醒事项")
             TodoMoreMenu(showCompleted: snapshot.showCompleted, onManage: onManage, onShowCompleted: { onShowCompleted(!snapshot.showCompleted) })
-        }.padding(.horizontal, 14).padding(.vertical, 10)
+        }.padding(.horizontal, 14).frame(height: 34)
     }
 
 }
@@ -961,6 +985,7 @@ struct IslandTodoView: View {
 // SwiftUI 菜单项转换为 NSMenu 后不会触发 onAppear，跟随原生跟踪通知保持通知岛展开。
 @MainActor final class TodoFocusMenuTracker {
     static let settingsTitle = "番茄时钟设置…"
+    static let reminderTitle = "在提醒事项中打开"
     var onChange: ((Bool) -> Void)?
     private let center: NotificationCenter
     private var observers: [NSObjectProtocol] = []
@@ -978,7 +1003,7 @@ struct IslandTodoView: View {
     deinit { for observer in observers { center.removeObserver(observer) } }
     private func track(_ menu: NSMenu, began: Bool) {
         if began {
-            guard menu.items.contains(where: { $0.title == Self.settingsTitle }) else { return }
+            guard menu.items.contains(where: { $0.title == Self.settingsTitle || $0.title == Self.reminderTitle }) else { return }
             tracked = menu; onChange?(true)
         } else if tracked === menu { tracked = nil; onChange?(false) }
     }
@@ -1158,6 +1183,7 @@ private struct IslandTodoColumn: View {
     var inputMonitor: TodoInputMonitor?
     @Binding var swipedItem: String?
     var onEdit: (TodoItem) -> Void
+    var onUpdate: (String, TodoDraft) -> Bool
     var onEditChange: (TodoDraft) -> Void
     var onSaveEdit: (TodoDraft) -> Void
     var onCancelEdit: () -> Void
@@ -1165,66 +1191,197 @@ private struct IslandTodoColumn: View {
     var onDelete: (String) -> Void
     var onAdd: () -> Void
     @State private var hoveredItem: String?
+    @State private var bottomFade: CGFloat = 0
+    private var accent: Color {
+        switch column.bucket {
+        case .today: return .orange
+        case .week: return .cyan
+        case .later: return Color(red: 0.72, green: 0.65, blue: 1)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: IslandTodoLayout.gap) {
+            Image(systemName: column.bucket == .today ? "sun.max.fill" : column.bucket == .week ? "calendar" : "tray.fill")
+                .font(.system(size: 13, weight: .medium)).foregroundStyle(accent)
+                .frame(width: IslandTodoLayout.controlWidth).accessibilityHidden(true)
+            Text(column.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Text("\(column.items.count)").font(.system(size: 10, weight: .medium)).monospacedDigit()
+                .foregroundStyle(Color(white: 0.72)).padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16)
+                .background(.white.opacity(0.08), in: Capsule())
+            Spacer(minLength: 0)
+            Button(action: onAdd) {
+                Image(systemName: "plus").font(.system(size: 12, weight: .medium))
+                    .frame(width: 24, height: 26).contentShape(Rectangle())
+            }.foregroundStyle(Color(white: 0.75)).accessibilityLabel("新增到\(column.title)")
+        }.padding(.horizontal, IslandTodoLayout.rowInset).frame(height: IslandTodoLayout.headerHeight)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Circle().fill(column.bucket == .today ? Color.orange : column.bucket == .week ? Color.cyan : Color(white: 0.65)).frame(width: 5, height: 5).frame(width: 18)
-                Text(column.title).font(.system(size: 12, weight: .semibold))
-                Text("\(column.items.count)").font(.system(size: 10)).foregroundStyle(Color(white: 0.65))
-                Spacer(minLength: 0)
-                Button(action: onAdd) { Image(systemName: "plus").font(.system(size: 12)).frame(width: 24, height: 26) }
-                    .foregroundStyle(Color(white: 0.8)).accessibilityLabel("新增到\(column.title)")
-            }.padding(.horizontal, 12).frame(height: 38)
+            header
             if column.items.isEmpty {
-                Text("暂无事项").font(.system(size: 10))
-                    .foregroundStyle(Color(white: 0.65)).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("暂无事项").font(.system(size: 11))
+                    .foregroundStyle(Color(white: 0.55)).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 2) {
-                        ForEach(column.items) { item in
-                            IslandTodoSwipeRow(revealed: Binding(get: { swipedItem == item.id }, set: { if $0 { swipedItem = item.id } else if swipedItem == item.id { swipedItem = nil } }), enabled: item.editable && editing?.itemID != item.id, title: item.title, onDelete: { onDelete(item.id) }) {
-                            HStack(alignment: .top, spacing: 8) {
-                                Button { onComplete(item.id, !item.completed) } label: {
-                                    Image(systemName: item.completed ? "checkmark.circle.fill" : "circle").font(.system(size: 14)).foregroundStyle(item.completed ? Color.green : Color(white: 0.65))
-                                }.frame(width: 18).disabled(!item.editable).padding(.top, 1).accessibilityLabel("\(item.completed ? "标记未完成" : "完成")：\(item.title)")
-                                if let editing, editing.itemID == item.id {
-                                    IslandTodoCreateCard(initial: editing.draft, lists: lists, error: error, inline: true, inputMonitor: inputMonitor, onDraftChange: onEditChange, onCancel: onCancelEdit, onSave: onSaveEdit)
-                                        .id(editing.draft.id).fixedSize(horizontal: false, vertical: true)
-                                } else {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Button { onEdit(item) } label: {
-                                            VStack(alignment: .leading, spacing: 5) {
-                                                Text(item.title).font(.system(size: 12)).foregroundStyle(Color(white: item.completed ? 0.65 : 0.92)).strikethrough(item.completed).lineLimit(3).multilineTextAlignment(.leading)
-                                                if !item.dateText.isEmpty && !["今天", "未设日期"].contains(item.dateText) {
-                                                    Text(item.dateText).font(.system(size: 10)).foregroundStyle(item.overdue ? Color.orange : Color(white: 0.65))
-                                                }
-                                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                        }.help("\(item.title) · \(item.list)；点击原位编辑").accessibilityLabel("\(item.title)，\(item.dateText)，\(item.editable ? "原位编辑" : "查看")")
-
-                                        let notes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        if !notes.isEmpty {
-                                            Text(notes).font(.system(size: 11)).foregroundStyle(Color(white: 0.72))
-                                                .lineLimit(3).fixedSize(horizontal: false, vertical: true).help(notes)
-                                        }
-                                        if let url = URL(string: item.url), url.scheme != nil {
-                                            Link(destination: url) {
-                                                Label(item.url, systemImage: "link")
-                                                    .font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
-                                            }
-                                            .foregroundStyle(Color.cyan).help(item.url)
-                                            .accessibilityLabel("打开链接：\(item.url)")
-                                        }
-                                    }.frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.white.opacity(hoveredItem == item.id ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8))
-                                .onHover { hoveredItem = $0 ? item.id : nil }
+                GeometryReader { viewport in
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            rows
+                                .padding(.bottom, IslandTodoLayout.peek)
+                                .onGeometryChange(for: CGFloat.self) { content in
+                                    let remaining = content.frame(in: .named(column.id)).maxY - viewport.size.height
+                                    return min(1, max(0, remaining / IslandTodoLayout.fadeHeight))
+                                } action: { bottomFade = $0 }
+                        }
+                        .coordinateSpace(name: column.id)
+                        .mask {
+                            VStack(spacing: 0) {
+                                Color.black
+                                LinearGradient(colors: [.black, .black.opacity(1 - bottomFade)], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: IslandTodoLayout.fadeHeight)
                             }
                         }
-                    }.padding(.top, 4).padding(.bottom, 44)
-                }.accessibilityLabel("\(column.title)事项，可滚动")
+                        .accessibilityLabel("\(column.title)事项，可滚动")
+                        .onChange(of: editing?.itemID) { id in
+                            guard let id, column.items.contains(where: { $0.id == id }) else { return }
+                            // 等行内输入和工具栏完成布局，再把这一行滚入可视区。
+                            DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+                        }
+                    }
+                }.padding(.bottom, -IslandTodoLayout.peek)
             }
-        }.clipped()
+        }
+    }
+
+    private var rows: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(column.items) { item in
+                row(item)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        if editing?.itemID != item.id { actions(item) }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if item.id != column.items.last?.id {
+                            Rectangle().fill(.white.opacity(0.09)).frame(height: 0.5)
+                                .padding(.leading, IslandTodoLayout.rowInset + IslandTodoLayout.controlWidth + IslandTodoLayout.gap)
+                                .padding(.trailing, IslandTodoLayout.rowInset)
+                        }
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder private func actions(_ item: TodoItem) -> some View {
+        if item.editable {
+            Button { onComplete(item.id, !item.completed) } label: {
+                Label(item.completed ? "标记为未完成" : "标记为已完成", systemImage: item.completed ? "circle" : "checkmark.circle")
+            }
+            Button { onEdit(item) } label: { Label("编辑事项", systemImage: "pencil") }
+            Divider()
+            Menu {
+                Button("今天") { reschedule(item, days: 0) }
+                Button("明天") { reschedule(item, days: 1) }
+                Button("一周后") { reschedule(item, days: 7) }
+                Button("清除日期") { reschedule(item, days: nil) }.disabled(item.date.isEmpty)
+            } label: { Label("更改日期", systemImage: "calendar") }
+            Menu {
+                ForEach([1, 5, 9, 0], id: \.self) { level in
+                    Button {
+                        var draft = TodoDraft.editing(item, bucket: column.bucket)
+                        draft.details.priority = level
+                        _ = onUpdate(item.id, draft)
+                    } label: {
+                        let name = [1: "高", 5: "中", 9: "低", 0: "无"][level]!
+                        if item.priority == level { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+            } label: { Label("优先级", systemImage: "flag") }
+            Divider()
+        }
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.title, forType: .string)
+        } label: { Label("复制标题", systemImage: "doc.on.doc") }
+        Button(TodoFocusMenuTracker.reminderTitle) { TodoNavigation.open(item.id) }
+        if item.editable {
+            Divider()
+            Button(role: .destructive) { onDelete(item.id) } label: { Label("删除事项", systemImage: "trash") }
+        }
+    }
+
+    private func reschedule(_ item: TodoItem, days: Int?) {
+        var draft = TodoDraft.editing(item, bucket: column.bucket)
+        draft.reschedule(days: days)
+        _ = onUpdate(item.id, draft)
+    }
+
+    private func row(_ item: TodoItem) -> some View {
+        let revealed = Binding(get: { swipedItem == item.id }, set: {
+            if $0 { swipedItem = item.id } else if swipedItem == item.id { swipedItem = nil }
+        })
+        return IslandTodoSwipeRow(revealed: revealed, enabled: item.editable && editing?.itemID != item.id, title: item.title, onDelete: { onDelete(item.id) }) {
+            HStack(alignment: .top, spacing: IslandTodoLayout.gap) {
+                Button { onComplete(item.id, !item.completed) } label: {
+                    Image(systemName: item.completed ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 14)).foregroundStyle(item.completed ? Color.green : Color(white: 0.62))
+                        .frame(width: IslandTodoLayout.controlWidth, height: 22).contentShape(Rectangle())
+                }.disabled(!item.editable).accessibilityLabel("\(item.completed ? "标记未完成" : "完成")：\(item.title)")
+                if let editing, editing.itemID == item.id {
+                    IslandTodoCreateCard(initial: editing.draft, lists: lists, error: error, inline: true, inputMonitor: inputMonitor, onDraftChange: onEditChange, onCancel: onCancelEdit, onSave: onSaveEdit)
+                        .id(editing.draft.id).fixedSize(horizontal: false, vertical: true).padding(.vertical, 3)
+                } else {
+                    IslandTodoSummary(item: item, onEdit: { onEdit(item) })
+                }
+            }.padding(.horizontal, IslandTodoLayout.rowInset)
+                .frame(maxWidth: .infinity, minHeight: 29, alignment: .leading)
+                .background(.white.opacity(hoveredItem == item.id ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 7))
+                .onHover { hoveredItem = $0 ? item.id : nil }
+        }
+    }
+}
+
+private struct IslandTodoSummary: View {
+    var item: TodoItem
+    var onEdit: () -> Void
+
+    private var dateLabel: String {
+        guard !["今天", "未设日期", ""].contains(item.dateText) else { return "" }
+        if item.time.isEmpty || item.dateText.hasSuffix(item.time) { return item.dateText }
+        return "\(item.dateText) \(item.time)"
+    }
+
+    var body: some View {
+        let notes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let date = dateLabel
+        let details = [date.isEmpty ? item.dateText : date, item.list, notes].filter { !$0.isEmpty }.joined(separator: " · ")
+        HStack(alignment: .top, spacing: 4) {
+            Button(action: onEdit) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.title).font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(white: item.completed ? 0.58 : 0.94)).strikethrough(item.completed)
+                        .lineLimit(date.isEmpty && notes.isEmpty ? 2 : 1).multilineTextAlignment(.leading)
+                    HStack(spacing: 5) {
+                        if !date.isEmpty {
+                            Text(date).font(.system(size: 10)).monospacedDigit().layoutPriority(1)
+                                .foregroundStyle(item.overdue ? Color(red: 1, green: 0.52, blue: 0.39) : Color(white: 0.68))
+                        }
+                        if !notes.isEmpty {
+                            Text(notes).font(.system(size: 10)).foregroundStyle(Color(white: 0.65))
+                        }
+                    }.lineLimit(1)
+                }.padding(.top, 3).padding(.bottom, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.help("\(item.title)\n\(details)")
+                .accessibilityLabel("\(item.title)，\(details)，\(item.editable ? "原位编辑" : "查看")")
+            if let url = URL(string: item.url), url.scheme != nil {
+                Link(destination: url) {
+                    Image(systemName: "link").font(.system(size: 11))
+                        .frame(width: 22, height: 22).contentShape(Rectangle())
+                }.foregroundStyle(Color.cyan).help(item.url).accessibilityLabel("打开链接：\(item.url)")
+            }
+        }
     }
 }
 
@@ -1280,12 +1437,14 @@ private struct IslandTodoCreateCard: View {
         _alarmDate = State(initialValue: initial.details.alarm ?? Date().addingTimeInterval(3600))
         self.lists = lists; self.error = error; self.inline = inline; self.inputMonitor = inputMonitor; self.onDraftChange = onDraftChange; self.onManage = onManage; self.showCompleted = showCompleted; self.onShowCompleted = onShowCompleted; self.onCancel = onCancel; self.onSave = onSave
     }
-    private func field(_ label: String, _ value: Binding<String>, title: Bool = false) -> some View {
+    private func field(_ label: String, _ value: Binding<String>, title: Bool = false, singleLine: Bool = false) -> some View {
         Group {
             if title {
                 TextField("", text: value, prompt: Text(label).foregroundColor(Color(white: 0.68))).onSubmit(save)
+            } else if singleLine {
+                TextField("", text: value, prompt: Text(label).foregroundColor(Color(white: 0.68)))
             } else {
-                TextField("", text: value, prompt: Text(label).foregroundColor(Color(white: 0.68)), axis: .vertical).lineLimit(1...3)
+                TextField("", text: value, prompt: Text(label).foregroundColor(Color(white: 0.68)), axis: .vertical).lineLimit(1...(inline ? 2 : 3))
             }
         }.font(.system(size: title ? 12 : 11))
             .textFieldStyle(.plain).foregroundStyle(Color(white: 0.97)).padding(.vertical, 2).accessibilityLabel(label)
@@ -1296,7 +1455,8 @@ private struct IslandTodoCreateCard: View {
                 Image(systemName: icon).font(.system(size: 11))
                 if value == .date && dateEnabled && !inline { Text(dueDate, format: .dateTime.month().day()).font(.system(size: 10)) }
                 if value == .time && dateEnabled && timeEnabled && !inline { Text(timeText).font(.system(size: 10)).monospacedDigit() }
-            }.padding(.horizontal, inline ? 4 : 6).frame(height: inline ? 22 : 24)
+            }.padding(.horizontal, inline ? 0 : 6).frame(width: inline ? 18 : nil, height: inline ? 22 : 24)
+                .contentShape(Rectangle())
                 .foregroundStyle(active ? Color(red: 0.35, green: 0.7, blue: 1) : Color(white: 0.85))
                 .background(Color.white.opacity(option == value || active ? 0.08 : 0), in: Capsule())
         }.help(label).accessibilityLabel(label).accessibilityValue(option == value ? "已展开" : "已收起")
@@ -1375,7 +1535,7 @@ private struct IslandTodoCreateCard: View {
         }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: inline ? 4 : 8) {
             HStack(spacing: 8) {
                 field("todo？tobo！", $draft.title, title: true).focused($titleFocused).accessibilityLabel("任务标题")
                 if inline {
@@ -1384,9 +1544,9 @@ private struct IslandTodoCreateCard: View {
                 TodoMoreMenu(showCompleted: showCompleted, onManage: onManage, onShowCompleted: onShowCompleted, onCancel: onCancel)
                 }
             }
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: inline ? 4 : 8) {
                     if option == .notes || !draft.details.notes.isEmpty { field("备注", $draft.details.notes) }
-                    if option == .url || !draft.details.url.isEmpty { field("URL", $draft.details.url) }
+                    if option == .url || !draft.details.url.isEmpty { field("URL", $draft.details.url, singleLine: inline) }
                     if !error.isEmpty { Text(error).font(.system(size: 11)).foregroundStyle(.orange) }
                     if lists.isEmpty { Text("没有可写列表，请在提醒事项中先创建列表。").font(.system(size: 11)).foregroundStyle(.orange) }
                 }.font(.system(size: 11))
