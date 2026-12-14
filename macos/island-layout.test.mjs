@@ -1044,34 +1044,10 @@ precondition(IslandWindowGeometry.frontmostBounds([window(upperToolbar), window(
 `);
 });
 
-// 刘海屏的 Chrome 全屏会保留摄像头区域；其它浏览器按 HTTP/HTTPS 能力复用相同视频证据。
-test('通知岛视频全屏：按浏览器能力覆盖 Egolight，普通最大化与退出后不隐藏', {skip:process.platform!=='darwin'}, async()=>{
+// CodeIsland 的口径：任何应用铺满整屏就让位（浏览器视频、本地播放器、普通窗口全屏一视同仁）；
+// 刘海屏上全屏视频停在摄像头下方，另外认「铺满相机安全区 + 前置分离工具栏」，普通最大化与退出后不隐藏。
+test('通知岛全屏让位：铺满整屏即让位，刘海屏视频靠相机安全区与工具栏识别', {skip:process.platform!=='darwin'}, async()=>{
  await checkSwift(await swiftSlice('enum IslandWindowGeometry {','// 顶栏命中范围'),`
- let egolightInfo: [String: Any] = [
-  "CFBundleName": "Egolight",
-  "CFBundleURLTypes": [["CFBundleURLSchemes": ["http", "https"]]]
- ]
- let unknownBrowserInfo: [String: Any] = [
-  "CFBundleIdentifier": "unknown.vendor.browser",
-  "CFBundleURLTypes": [["CFBundleURLSchemes": ["HTTPS"]], ["CFBundleURLSchemes": ["custom", "HtTp"]]]
- ]
- let egolight = IslandWindowGeometry.isWebBrowser(egolightInfo)
- let unknownBrowser = IslandWindowGeometry.isWebBrowser(unknownBrowserInfo)
- precondition(egolight, "Egolight 声明 HTTP 与 HTTPS 浏览能力即可识别，不依赖品牌白名单")
- precondition(unknownBrowser, "未知浏览器的协议可分在多项声明，大小写不影响识别")
- let nonBrowsers: [[String: Any]] = [
-  [:],
-  ["CFBundleIdentifier": "com.google.Chrome"],
-  ["CFBundleIdentifier": "md.obsidian", "CFBundleURLTypes": [["CFBundleURLSchemes": ["obsidian"]]]],
-  ["CFBundleURLTypes": "http,https"],
-  ["CFBundleURLTypes": [["CFBundleURLSchemes": "http https"]]],
-  ["CFBundleURLTypes": [["CFBundleURLSchemes": ["http"]]]],
-  ["CFBundleURLTypes": [["CFBundleURLSchemes": ["https"]]]],
-  ["CFBundleURLTypes": [["CFBundleURLSchemes": ["http", "https", 42] as [Any]]]]
- ]
- for info in nonBrowsers {
-  precondition(!IslandWindowGeometry.isWebBrowser(info), "品牌名、单一协议、自定义协议或畸形元数据不能作为浏览器能力证据")
- }
  let display = CGRect(x: 0, y: 0, width: 1470, height: 956)
  let cameraArea = CGRect(x: 0, y: 32, width: 1470, height: 924)
  let video = CGRect(x: 0, y: 33, width: 1470, height: 923)
@@ -1082,13 +1058,11 @@ test('通知岛视频全屏：按浏览器能力覆盖 Egolight，普通最大�
   [kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
    kCGWindowBounds as String: rect.dictionaryRepresentation as NSDictionary]
  }
- func full(_ windows: [[String: Any]], display: CGRect = display, safe: [CGRect] = [cameraArea], isBrowser: Bool = true) -> CGRect? {
-  IslandWindowGeometry.videoFullScreenBounds(windows, pid: 42, isBrowser: isBrowser, displays: [display], cameraSafeAreas: safe)
+ func full(_ windows: [[String: Any]], display: CGRect = display, safe: [CGRect] = [cameraArea]) -> CGRect? {
+  IslandWindowGeometry.fullScreenBounds(windows, pid: 42, displays: [display], cameraSafeAreas: safe)
  }
  let current = [window(strip), window(toolbar), window(video)]
  precondition(full(current) == video, "Chrome 当前现场应识别为全屏，不能被 33pt 摄像头留白或工具栏挡住")
- precondition(full(current, isBrowser: egolight) == video, "Egolight 的视频全屏应触发让位")
- precondition(full(current, isBrowser: unknownBrowser) == video, "新增浏览器不必补品牌名单即可触发视频让位")
  precondition(IslandWindowGeometry.frontmostBounds(current, pid: 42, displays: [display], cameraSafeAreas: [cameraArea]) == video)
  precondition(full([window(video)]) == nil, "普通最大化窗口即使铺满摄像头下方也不能让位")
  precondition(full([window(video), window(toolbar)]) == nil, "后面的短条不能把前面的最大化窗口变成全屏")
@@ -1097,18 +1071,18 @@ test('通知岛视频全屏：按浏览器能力覆盖 Egolight，普通最大�
  precondition(full([window(toolbar, alpha: 0), window(video)]) == nil)
  precondition(full(current, safe: []) == nil, "无刘海屏不能把菜单栏下方的最大化区域当全屏")
  precondition(full([window(strip), window(toolbar), window(normal), window(video)]) == nil, "退出后前面的普通窗口必须解除让位")
- precondition(full([window(display)], isBrowser: egolight) == nil, "Egolight 的普通浏览器窗口全屏不能隐藏 bobo")
+ // 不看是不是浏览器：Edge 等浏览器、本地播放器（IINA / VLC / QuickTime / mpv）与普通窗口全屏都让位。
+ precondition(full([window(display)]) == display, "铺满整屏的播放器与普通全屏窗口都应让位")
  let edgeToolbar = CGRect(x: 0, y: 0, width: display.width, height: 115)
  precondition(full([window(edgeToolbar), window(display)]) == display, "无摄像头留白的视频内容全屏仍然让位")
- precondition(full([window(display), window(edgeToolbar)]) == nil, "浏览器应用全屏时工具栏在后面，不得冒充视频全屏")
+ precondition(full([window(display), window(edgeToolbar)]) == display, "应用全屏时工具栏在后面也照样让位")
  let egoScreen = CGRect(x: 0, y: 0, width: 2048, height: 1152)
  let egoBar = CGRect(x: 0, y: 0, width: 2048, height: 68)
  let egoBubble = CGRect(x: 811, y: 45, width: 426, height: 50)
  let egoDot = CGRect(x: 0, y: 0, width: 1, height: 1)
  precondition(full([window(egoBubble, layer: 999), window(egoBar), window(egoDot), window(egoScreen)], display: egoScreen, safe: []) == egoScreen, "ego lite 的 68pt 工具栏、退出气泡和原点 1×1 窗口仍应让位")
  precondition(IslandWindowGeometry.frontmostBounds([window(egoBar), window(egoDot), window(egoScreen)], pid: 42, displays: [egoScreen]) == egoScreen, "原点 1×1 窗口不能变成前台窗口")
- precondition(full([window(egoScreen), window(egoScreen)], display: egoScreen, safe: []) == nil, "ego lite 全屏过渡期的两扇重合窗口不能提前让位")
- precondition(full(current, isBrowser: false) == nil, "Obsidian 等非浏览器即使存在类似几何也不能触发视频让位")
+ precondition(full([window(egoScreen), window(egoScreen)], display: egoScreen, safe: []) == egoScreen, "ego lite 全屏过渡期的两扇重合窗口同样算全屏")
  let upper = CGRect(x: -100, y: -1080, width: 1920, height: 1080)
  let upperArea = CGRect(x: -100, y: -1048, width: 1920, height: 1048)
  let upperVideo = CGRect(x: -100, y: -1047, width: 1920, height: 1047)

@@ -66,9 +66,7 @@ final class Bobo: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
     // 激活 / 空间切换时强制刷新，平时缓存一秒，覆盖网页播放器无通知的进入 / 退出全屏。
     private var fullScreenCached = false
     private var fullScreenCheckedAt: Date?
-    // 浏览器按应用声明的网页协议能力识别，按 bundle 路径缓存，避免每秒重复读取 Info.plist。
-    private var webBrowserBundles: [URL: Bool] = [:]
-    // 让位（防遮挡菜单栏 / 全屏视频）状态：true 时面板缩成一只 bobo 躲进刘海区域（见 setIslandYielding）。
+    // 让位（防遮挡菜单栏 / 全屏内容）状态：true 时面板缩成一只 bobo 躲进刘海区域（见 setIslandYielding）。
     private var islandYielding = false
     private var terminalWatchTimer: Timer?
     private var islandTask: Task<Void, Never>?
@@ -511,8 +509,8 @@ final class Bobo: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
         return intersection.isNull || intersection.isEmpty ? 0 : intersection.width * intersection.height
     }
 
-    // 只为浏览器视频内容全屏让位。普通应用全屏、浏览器窗口全屏不能仅因铺满屏幕就隐藏通知岛。
-    // 使用 Chromium 内容全屏的前置分离工具栏特征；不读取网页内容或申请额外权限。
+    // 前台应用全屏（任何应用：浏览器视频、本地播放器、普通窗口全屏）时让位；只读窗口几何，不读网页内容、不申请额外权限。
+    // 刘海屏上全屏视频停在摄像头下方、盖不满整屏，额外认「铺满相机安全区 + 前置分离工具栏」（见 IslandWindowGeometry.fullScreenBounds）。
     private func frontmostFullScreenCached(force: Bool = false) -> Bool {
         let now = Date()
         if force || fullScreenCheckedAt == nil || now.timeIntervalSince(fullScreenCheckedAt!) >= 1 {
@@ -523,7 +521,12 @@ final class Bobo: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
     }
 
     private func frontmostAppFullScreen() -> Bool {
-        frontmostWindowBounds(fullScreenOnly: true) != nil
+        guard let bounds = frontmostWindowBounds(fullScreenOnly: true) else { return false }
+        // 只认面板所在那块屏上的全屏（CodeIsland 的口径）：别的屏全屏不该把这块屏上的面板收走。
+        // 认不出面板在哪块屏时按全屏处理，宁可多让一次位。
+        guard let screen = notchWindow?.screen ?? screen(withSignature: currentScreenSignature),
+              let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return true }
+        return CGDisplayBounds(id).contains(CGPoint(x: bounds.midX, y: bounds.midY))
     }
 
     // 前台应用（排除 bobo 自己）最上面那个普通窗口的位置；拿不到就返回 nil（保持当前屏幕）。
@@ -541,14 +544,7 @@ final class Bobo: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegat
             return CGRect(x: bounds.minX, y: bounds.minY + inset, width: bounds.width, height: bounds.height - inset)
         }
         if fullScreenOnly {
-            guard let bundleURL = front.bundleURL else { return nil }
-            let isBrowser: Bool
-            if let cached = webBrowserBundles[bundleURL] { isBrowser = cached }
-            else {
-                isBrowser = IslandWindowGeometry.isWebBrowser(Bundle(url: bundleURL)?.infoDictionary ?? [:])
-                webBrowserBundles[bundleURL] = isBrowser
-            }
-            return IslandWindowGeometry.videoFullScreenBounds(windows, pid: front.processIdentifier, isBrowser: isBrowser, displays: displays, cameraSafeAreas: cameraSafeAreas)
+            return IslandWindowGeometry.fullScreenBounds(windows, pid: front.processIdentifier, displays: displays, cameraSafeAreas: cameraSafeAreas)
         }
         return IslandWindowGeometry.frontmostBounds(windows, pid: front.processIdentifier, displays: displays, cameraSafeAreas: cameraSafeAreas)
     }
@@ -1916,21 +1912,16 @@ enum IslandWindowGeometry {
         selection(windows, pid: pid, displays: displays, cameraSafeAreas: cameraSafeAreas).frontmost
     }
 
-    static func isWebBrowser(_ bundleInfo: [String: Any]) -> Bool {
-        // Egolight 等新浏览器同样声明 http / https；不把浏览器识别绑定到品牌或 AppleScript 支持名单。
-        let types = bundleInfo["CFBundleURLTypes"] as? [[String: Any]] ?? []
-        let schemes = Set(types.flatMap { ($0["CFBundleURLSchemes"] as? [String] ?? []).map { $0.lowercased() } })
-        return schemes.contains("http") && schemes.contains("https")
-    }
-
-    static func videoFullScreenBounds(_ windows: [[String: Any]], pid: pid_t, isBrowser: Bool, displays: [CGRect], cameraSafeAreas: [CGRect] = []) -> CGRect? {
-        guard isBrowser else { return nil }
+    // 前台应用的全屏窗口（CodeIsland 的口径）：铺满整块显示器就让位，不看是不是浏览器、有没有在播视频，
+    // 所以 Edge 等浏览器与本地播放器（IINA / VLC / QuickTime / mpv）一视同仁。
+    // 刘海屏上全屏视频会停在摄像头下方、盖不满整屏，另外认「铺满相机安全区 + 前面有同宽分离工具栏」。
+    static func fullScreenBounds(_ windows: [[String: Any]], pid: pid_t, displays: [CGRect], cameraSafeAreas: [CGRect] = []) -> CGRect? {
         let result = selection(windows, pid: pid, displays: displays, cameraSafeAreas: cameraSafeAreas)
-        guard let frontmost = result.frontmost, result.videoFullScreen.contains(frontmost) else { return nil }
+        guard let frontmost = result.frontmost, result.fullScreen.contains(frontmost) else { return nil }
         return frontmost
     }
 
-    private static func selection(_ windows: [[String: Any]], pid: pid_t, displays: [CGRect], cameraSafeAreas: [CGRect]) -> (frontmost: CGRect?, videoFullScreen: [CGRect]) {
+    private static func selection(_ windows: [[String: Any]], pid: pid_t, displays: [CGRect], cameraSafeAreas: [CGRect]) -> (frontmost: CGRect?, fullScreen: [CGRect]) {
         let bounds = windows.compactMap { window -> CGRect? in
             guard let owner = window[kCGWindowOwnerPID as String] as? pid_t, owner == pid,
                   let layer = window[kCGWindowLayer as String] as? Int, layer == 0,
@@ -1961,17 +1952,11 @@ enum IslandWindowGeometry {
             // 才略过贴住顶边、横跨整屏的短条；前面的普通窗口仍优先，不能被后面的旧全屏窗口压住。
             return !fullScreen.contains { toolbar(rect, above: $0) }
         }
-        // Chrome 应用全屏时主窗口在工具栏前，视频内容全屏时分离工具栏在主窗口前。
-        // 普通全屏窗口即使与显示器完全重合，也不能单独作为视频全屏的证据。
+        // Chrome 应用全屏时主窗口在工具栏前，视频内容全屏时分离工具栏在主窗口前；两种都算全屏（前者靠铺满整屏）。
         // ego lite 外接屏：视频窗与 2048×1152 显示器重合，前面是 68pt 同宽工具栏；
         // 「按 esc 退出」气泡在 layer 999，不进这张表。原点还有一扇 1×1 的 layer 0 窗口，
         // 夹在工具栏和视频窗之间，不计入前台窗口，否则让位会被这一个像素挡住。
-        // 过渡期两扇重合全屏窗还没有工具栏，这时不让位。
-        let videoFullScreen = fullScreen.filter { main in
-            guard let index = bounds.firstIndex(of: main) else { return false }
-            return bounds.prefix(index).contains { toolbar($0, above: main) }
-        }
-        return (frontmost, videoFullScreen)
+        return (frontmost, fullScreen)
     }
 
     static func isFullScreen(_ rect: CGRect, displays: [CGRect]) -> Bool {
